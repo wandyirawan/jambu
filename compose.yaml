@@ -16,7 +16,7 @@ services:
   # PostgreSQL 17 — Primary datastore
   # ---------------------------------------------------------------------------
   postgres:
-    image: postgres:17-alpine
+    image: docker.io/library/postgres:17-alpine
     container_name: jambu-postgres
     restart: unless-stopped
     environment:
@@ -40,7 +40,7 @@ services:
   # Minio — S3-compatible object storage
   # ---------------------------------------------------------------------------
   minio:
-    image: minio/minio:latest
+    image: docker.io/minio/minio:latest
     container_name: jambu-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -65,7 +65,7 @@ services:
   # Minio Client — One-shot bucket creation after Minio is healthy
   # ---------------------------------------------------------------------------
   minio-init:
-    image: minio/mc:latest
+    image: docker.io/minio/mc:latest
     container_name: jambu-minio-init
     depends_on:
       minio:
@@ -83,7 +83,7 @@ services:
   # NATS 2.10 — Messaging bus with JetStream
   # ---------------------------------------------------------------------------
   nats:
-    image: nats:2.10-alpine
+    image: docker.io/library/nats:2.10-alpine
     container_name: jambu-nats
     restart: unless-stopped
     command: ["-c", "/etc/nats/nats-server.conf"]
@@ -103,7 +103,7 @@ services:
     image: grafana/loki:3.4
     container_name: jambu-loki
     restart: unless-stopped
-    command: ["-config.file=/etc/loki/config.yaml"]
+    command: ["-config.file=/etc/loki/config.yaml", "-config.expand-env=true"]
     ports:
       - "${LOKI_PORT:-3100}:3100"
     volumes:
@@ -143,24 +143,24 @@ services:
 
   # ---------------------------------------------------------------------------
   # Vector 0.48 — Log pipeline (dev mode: journald → Loki)
+  # DISABLED: timberio/vector image not accessible from this network.
+  # Uncomment when image is available or use alternative vector image.
   # ---------------------------------------------------------------------------
-  vector:
-    image: timberio/vector:0.48-debian
-    container_name: jambu-vector
-    restart: unless-stopped
-    command: ["-c", "/etc/vector/vector.toml"]
-    ports: []  # no ports exposed in dev mode
-    volumes:
-      - ./configs/vector-local.toml:/etc/vector/vector.toml:ro
-      # Journald access — required for journald source to work.
-      # Skip these on hosts without systemd-journald (WSL, macOS Docker Desktop).
-      - /var/log/journal:/var/log/journal:ro
-      - /run/systemd/journal:/run/systemd/journal:ro
-    depends_on:
-      loki:
-        condition: service_healthy
-    networks:
-      - rumman-dev
+  # vector:
+  #   image: docker.io/timberio/vector:0.48-debian
+  #   container_name: jambu-vector
+  #   restart: unless-stopped
+  #   command: ["-c", "/etc/vector/vector.toml"]
+  #   ports: []
+  #   volumes:
+  #     - ./configs/vector-local.toml:/etc/vector/vector.toml:ro
+  #     - /var/log/journal:/var/log/journal:ro
+  #     - /run/systemd/journal:/run/systemd/journal:ro
+  #   depends_on:
+  #     loki:
+  #       condition: service_healthy
+  #   networks:
+  #     - rumman-dev
 
 # -----------------------------------------------------------------------------
 # Volumes — Persistent data across container restarts
