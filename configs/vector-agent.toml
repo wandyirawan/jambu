@@ -1,0 +1,25 @@
+# Jambu — Vector agent config for VPS (production)
+# Runs on each application VPS. Reads journald → publishes to NATS.
+# Pair with vector-shipper.toml on the central logs VPS.
+
+[sources.journald]
+type = "journald"
+include_units = ["salak.service", "orange.service", "lime.service", "granate.service"]
+
+[transforms.route_logs]
+type = "remap"
+inputs = ["journald"]
+source = '''
+. = {
+  "timestamp": .timestamp,
+  "service": ._SYSTEMD_UNIT,
+  "message": .MESSAGE,
+  "level": "info"
+}
+'''
+
+[sinks.nats]
+type = "nats"
+inputs = ["route_logs"]
+url = "nats://localhost:4222"
+subject = "logs.{{ service }}.{{ level }}"

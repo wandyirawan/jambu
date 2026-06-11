@@ -1,0 +1,11 @@
+# Jambu — Grafana dashboard provider auto-provisioning
+# Mounted to /etc/grafana/provisioning/dashboards/
+
+apiVersion: 1
+
+providers:
+  - name: 'Rumman'
+    folder: ''
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards

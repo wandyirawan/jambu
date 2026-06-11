@@ -1,0 +1,16 @@
+# Jambu — Vector shipper config for central logs VPS (production)
+# Runs on the logs VPS. Consumes from NATS → pushes to Loki.
+# Replace VPS_PROD_IP with the actual IP of the NATS host.
+
+[sources.nats]
+type = "nats"
+url = "nats://VPS_PROD_IP:4222"
+subject = "logs.>"
+
+[sinks.loki]
+type = "loki"
+inputs = ["nats"]
+endpoint = "http://localhost:3100"
+encoding.codec = "json"
+labels.service = "{{ service }}"
+labels.level = "{{ level }}"

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Jambu — Dev environment starter
+# Detects podman/docker, prepares .env, and starts all infra services.
+#
+# Usage: ./scripts/dev/start.sh
+# =============================================================================
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-${0}}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+# Source OS detection
+. "$ROOT_DIR/lib/detect.sh"
+detect_os
+
+# Prefer Podman, fall back to Docker
+if command -v podman &>/dev/null; then
+    COMPOSE_CMD="podman compose"
+    echo "Using: podman compose"
+elif command -v docker &>/dev/null; then
+    COMPOSE_CMD="docker compose"
+    echo "Using: docker compose"
+else
+    echo "ERROR: Neither podman nor docker found."
+    echo "Install on this OS ($ID): $PKG_MANAGER podman podman-compose"
+    exit 1
+fi
+
+cd "$ROOT_DIR"
+
+# Create .env from template if missing
+if [ ! -f .env ]; then
+    cp .env.example .env
+    echo "Created .env from .env.example — edit if needed."
+fi
+
+echo ""
+echo "============================================"
+echo " Starting Rumman infrastructure (dev mode)"
+echo "============================================"
+$COMPOSE_CMD up -d
+
+echo ""
+echo "Infra ready:"
+echo "  PostgreSQL :5433  (databases: salak, orange, lime, granate)"
+echo "  Minio      :9000  (console :9001)"
+echo "  NATS       :4222  (monitor :8222, JetStream enabled)"
+echo "  Loki       :3100  (7-day retention, filesystem backend)"
+echo "  Grafana    :3000  (admin/admin, Loki auto-provisioned)"
+echo "  Vector     dev    (journald → Loki)"
+echo ""
+echo "Run 'lemon dev' to start Rumman services."

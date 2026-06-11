@@ -1,0 +1,181 @@
+# =============================================================================
+# Jambu — Rumman Infrastructure Orchestrator (Dev)
+# Podman Compose v2.  Also compatible with Docker Compose v2.
+#
+# Usage:
+#   cp .env.example .env          # first time only
+#   podman compose up -d          # start everything
+#   podman compose down           # stop everything
+#   podman compose logs -f <svc>  # tail logs
+# =============================================================================
+
+name: jambu
+
+services:
+  # ---------------------------------------------------------------------------
+  # PostgreSQL 17 — Primary datastore
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:17-alpine
+    container_name: jambu-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./configs/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - rumman-dev
+
+  # ---------------------------------------------------------------------------
+  # Minio — S3-compatible object storage
+  # ---------------------------------------------------------------------------
+  minio:
+    image: minio/minio:latest
+    container_name: jambu-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "mc ready local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - rumman-dev
+
+  # ---------------------------------------------------------------------------
+  # Minio Client — One-shot bucket creation after Minio is healthy
+  # ---------------------------------------------------------------------------
+  minio-init:
+    image: minio/mc:latest
+    container_name: jambu-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-minioadmin} ${MINIO_ROOT_PASSWORD:-minioadmin};
+      mc mb --ignore-existing local/${MINIO_DEFAULT_BUCKET:-rumman};
+      echo 'Minio bucket ${MINIO_DEFAULT_BUCKET:-rumman} ready';
+      "
+    networks:
+      - rumman-dev
+
+  # ---------------------------------------------------------------------------
+  # NATS 2.10 — Messaging bus with JetStream
+  # ---------------------------------------------------------------------------
+  nats:
+    image: nats:2.10-alpine
+    container_name: jambu-nats
+    restart: unless-stopped
+    command: ["-c", "/etc/nats/nats-server.conf"]
+    ports:
+      - "${NATS_PORT:-4222}:4222"
+      - "${NATS_MONITOR_PORT:-8222}:8222"
+    volumes:
+      - ./configs/nats-server.conf:/etc/nats/nats-server.conf:ro
+      - nats_data:/data
+    networks:
+      - rumman-dev
+
+  # ---------------------------------------------------------------------------
+  # Loki 3.x — Log aggregation
+  # ---------------------------------------------------------------------------
+  loki:
+    image: grafana/loki:3.4
+    container_name: jambu-loki
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/config.yaml"]
+    ports:
+      - "${LOKI_PORT:-3100}:3100"
+    volumes:
+      - ./configs/loki/config.yaml:/etc/loki/config.yaml:ro
+      - loki_data:/loki
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:3100/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - rumman-dev
+
+  # ---------------------------------------------------------------------------
+  # Grafana 11.x — Observability dashboards
+  # ---------------------------------------------------------------------------
+  grafana:
+    image: grafana/grafana:11.6
+    container_name: jambu-grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./configs/grafana/datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro
+      - ./configs/grafana/dashboard.yaml:/etc/grafana/provisioning/dashboards/dashboard.yaml:ro
+    depends_on:
+      loki:
+        condition: service_healthy
+    networks:
+      - rumman-dev
+
+  # ---------------------------------------------------------------------------
+  # Vector 0.48 — Log pipeline (dev mode: journald → Loki)
+  # ---------------------------------------------------------------------------
+  vector:
+    image: timberio/vector:0.48-debian
+    container_name: jambu-vector
+    restart: unless-stopped
+    command: ["-c", "/etc/vector/vector.toml"]
+    ports: []  # no ports exposed in dev mode
+    volumes:
+      - ./configs/vector-local.toml:/etc/vector/vector.toml:ro
+      # Journald access — required for journald source to work.
+      # Skip these on hosts without systemd-journald (WSL, macOS Docker Desktop).
+      - /var/log/journal:/var/log/journal:ro
+      - /run/systemd/journal:/run/systemd/journal:ro
+    depends_on:
+      loki:
+        condition: service_healthy
+    networks:
+      - rumman-dev
+
+# -----------------------------------------------------------------------------
+# Volumes — Persistent data across container restarts
+# -----------------------------------------------------------------------------
+volumes:
+  postgres_data:
+  minio_data:
+  nats_data:
+  loki_data:
+  grafana_data:
+
+# -----------------------------------------------------------------------------
+# Network — All services communicate over this bridge
+# -----------------------------------------------------------------------------
+networks:
+  rumman-dev:
+    name: rumman-dev
+    driver: bridge

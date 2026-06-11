@@ -1,0 +1,28 @@
+# Jambu — Vector configuration for single-machine dev mode
+# Source: journald (filtered to Rumman services)
+# Sink:   Loki (via compose service name "loki")
+# No NATS in dev mode — simpler pipeline.
+
+[sources.journald]
+type = "journald"
+include_units = ["salak.service", "orange.service", "lime.service", "granate.service"]
+
+[transforms.rumman_logs]
+type = "remap"
+inputs = ["journald"]
+source = '''
+. = {
+  "timestamp": .timestamp,
+  "service": ._SYSTEMD_UNIT,
+  "message": .MESSAGE,
+  "level": "info"
+}
+'''
+
+[sinks.loki]
+type = "loki"
+inputs = ["rumman_logs"]
+endpoint = "http://loki:3100"
+encoding.codec = "json"
+labels.service = "{{ service }}"
+labels.level = "{{ level }}"
