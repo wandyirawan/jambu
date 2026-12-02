@@ -93,6 +93,40 @@ services:
     volumes:
       - ./configs/nats-server.conf:/etc/nats/nats-server.conf:ro
       - nats_data:/data
+    healthcheck:
+      # /healthz?js-enabled-only=true only answers 200 once JetStream is ready
+      test: ["CMD-SHELL", "wget -q --spider 'http://localhost:8222/healthz?js-enabled-only=true' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - rumman-dev
+
+  # ---------------------------------------------------------------------------
+  # JetStream provisioner — one-shot: creates the 4 domain streams
+  # (RUMMAN_INVENTORY / RUMMAN_SALES / RUMMAN_FINANCE / RUMMAN_CATALOG)
+  # Definitions live in configs/nats/streams.sh (shared with prod scripts).
+  # Idempotent: re-running skips already-provisioned streams.
+  # ---------------------------------------------------------------------------
+  nats-init:
+    image: docker.io/natsio/nats-box:latest
+    container_name: jambu-nats-init
+    depends_on:
+      nats:
+        condition: service_healthy
+    environment:
+      NATS_URL: "nats://nats:4222"
+      NATS_STREAM_MAX_AGE: "${NATS_STREAM_MAX_AGE:-168h}"
+    entrypoint: >
+      /bin/sh -c "
+      . /opt/streams.sh &&
+      provision_rumman_streams &&
+      verify_rumman_streams &&
+      echo 'Rumman JetStream streams ready';
+      "
+    volumes:
+      - ./configs/nats/streams.sh:/opt/streams.sh:ro
     networks:
       - rumman-dev
 
@@ -115,6 +149,43 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
+    networks:
+      - rumman-dev
+
+  # ---------------------------------------------------------------------------
+  # Grafana Alloy 1.22 — Log pipeline (file → Loki, pola sanca)
+  # Tails first-party app logs under /var/log/rumman and ships them to Loki.
+  # Retention is enforced by Loki (7 days, see configs/loki/config.yaml).
+  # ---------------------------------------------------------------------------
+  alloy:
+    image: grafana/alloy:v1.22.0
+    container_name: jambu-alloy
+    restart: unless-stopped
+    command: [
+      "run",
+      "--server.http.listen-addr=0.0.0.0:12345",
+      "--storage.path=/var/lib/alloy/data",
+      "/etc/alloy/config.alloy"
+    ]
+    environment:
+      LOKI_URL: "http://loki:3100/loki/api/v1/push"
+    ports:
+      - "${ALLOY_PORT:-12345}:12345"
+    volumes:
+      - ./configs/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - ./configs/alloy/healthcheck.sh:/etc/alloy/healthcheck.sh:ro
+      - rumman_logs:/var/log/rumman
+      - alloy_data:/var/lib/alloy/data
+    depends_on:
+      loki:
+        condition: service_healthy
+    healthcheck:
+      # Image has no curl/wget — bash /dev/tcp script asks /-/ready directly.
+      test: ["CMD", "/bin/bash", "/etc/alloy/healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     networks:
       - rumman-dev
 
@@ -171,6 +242,8 @@ volumes:
   nats_data:
   loki_data:
   grafana_data:
+  rumman_logs:
+  alloy_data:
 
 # -----------------------------------------------------------------------------
 # Network — All services communicate over this bridge

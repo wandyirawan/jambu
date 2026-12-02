@@ -1,0 +1,72 @@
+// =============================================================================
+// Jambu — Grafana Alloy configuration (dev compose)
+// Pipeline: first-party app log files → Alloy → Loki  (pola sanca)
+//
+// Log contract (first-party services):
+//   - Services write plain-text lines to /var/log/rumman/<service>-YYYYMMDD.log
+//     (daily files; a new file per day, no rotation needed inside the file).
+//   - Alloy re-globs every 5s, so a fresh daily file is picked up automatically.
+//   - Label `service` is extracted from the filename; label `job` is static.
+//   - Retention is enforced by Loki: 7 days (168h), see configs/loki/config.yaml.
+//
+// How a service connects:
+//   - Write your log file into the shared `rumman_logs` volume (compose) or to
+//     /var/log/rumman (prod — see scripts/prod/alloy.sh).
+//   - Point loki.write at LOKI_URL env (defaults to the compose loki service).
+// =============================================================================
+
+// Internal HTTP server (/-/ready) is enabled from the command line:
+//   alloy run --server.http.listen-addr=0.0.0.0:12345 ...
+
+// Discover daily log files for all Rumman services.
+local.file_match "rumman_logs" {
+	path_targets = [
+		{
+			__path__ = "/var/log/rumman/*.log",
+			job      = "rumman",
+		},
+	]
+	sync_period        = "5s"
+}
+
+// Tail matched files (picks up new daily files without restart).
+loki.source.file "rumman_logs" {
+	targets   = local.file_match.rumman_logs.targets
+	forward_to = [loki.process.rumman_logs.receiver]
+}
+
+// Enrich: extract `service` from <service>-YYYYMMDD.log, keep `filename` off
+// (too high cardinality), then stamp static labels.
+loki.process "rumman_logs" {
+	stage.regex {
+		source     = "filename"
+		expression = ".*/(?P<service>[a-z0-9_]+)-[0-9]{8}\\.log$"
+	}
+
+	stage.labels {
+		values = {
+			service = "service",
+		}
+	}
+
+	stage.label_drop {
+		values = ["filename"]
+	}
+
+	stage.static_labels {
+		values = {
+			pipeline = "alloy",
+		}
+	}
+
+	forward_to = [loki.write.default.receiver]
+}
+
+// Ship to Loki (endpoint from LOKI_URL env; falls back to compose service).
+loki.write "default" {
+	endpoint {
+		// LOKI_URL is set by compose (service env) and by the prod systemd unit;
+		// unset = Alloy refuses to start (fail-closed, like pomace services).
+		url = sys.env("LOKI_URL")
+	}
+}

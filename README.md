@@ -26,10 +26,11 @@ Jambu does **not** know about Rumman services. That's `lemon`'s job.
 │  └──────────┘                                           │
 │                                                          │
 │  ┌──────────┐  ┌──────────┐  ┌──────────┐               │
-│  │   Loki   │  │ Grafana  │  │  Vector  │               │
-│  │  :3100   │  │  :3000   │  │  (dev)   │               │
-│  │ 7d ret.  │  │ dashboard│  │journald→ │               │
-│  └──────────┘  └──────────┘  │  Loki    │               │
+│  │   Loki   │  │ Grafana  │  │  Alloy   │               │
+│  │  :3100   │  │  :3000   │  │  :12345  │               │
+│  │ 7d ret.  │  │ dashboard│  │ rumman   │               │
+│  └──────────┘  └──────────┘  │ log files│               │
+│                              │  → Loki  │               │
 │                              └──────────┘               │
 │  All services on bridge network: rumman-dev             │
 └──────────────────────────────────────────────────────────┘
@@ -72,10 +73,62 @@ Wait ~30 seconds for all health checks to pass, then:
 | NATS       | `nats://localhost:4222`       |
 | NATS Monitor | `http://localhost:8222`     |
 | Loki       | `http://localhost:3100`       |
+| Alloy      | `http://localhost:12345`      |
 | Grafana    | `http://localhost:3000`       |
 | Vector     | journald → Loki (internal)    |
 
 Grafana credentials: `admin` / `admin` (changable via `.env`).
+
+---
+
+## Rumman Service Connections
+
+How a Rumman service (salak, pome, granate, ...) plugs into Jambu infra:
+
+| Env var     | Value (from outside compose)    | Purpose                                      |
+|-------------|---------------------------------|----------------------------------------------|
+| `NATS_URL`  | `nats://localhost:4222`         | JetStream bus (events, contract v0)          |
+| `LOKI_URL`  | `http://localhost:3100`         | Log push API (usually via Alloy, not direct)  |
+| `DATABASE_URL` | `postgres://localhost:5433/<db>` | Postgres (db name = your service slug)   |
+
+Inside the compose network, use the service names: `nats://nats:4222`,
+`http://loki:3100`.
+
+### Events (NATS JetStream)
+
+Subject contract: `rumman.<domain>.<event>` (pomace/AGENTS.md §3, event v0).
+One stream per domain, provisioned automatically on compose start (nats-init
+one-shot container) and via `sudo ./scripts/prod/nats-streams.sh` in prod:
+
+| Stream            | Subjects             | Retention | Discard | Max age | Backstop          |
+|-------------------|----------------------|-----------|---------|---------|-------------------|
+| `RUMMAN_INVENTORY`| `rumman.inventory.*` | limits    | old     | 168h    | 1M msgs / 256 MB  |
+| `RUMMAN_SALES`    | `rumman.sales.*`     | limits    | old     | 168h    | 1M msgs / 256 MB  |
+| `RUMMAN_FINANCE`  | `rumman.finance.*`   | limits    | old     | 168h    | 1M msgs / 256 MB  |
+| `RUMMAN_CATALOG`  | `rumman.catalog.*`   | limits    | old     | 168h    | 1M msgs / 256 MB  |
+
+Policy rationale (also documented in [configs/nats/streams.sh](configs/nats/streams.sh)):
+`limits` retention keeps messages regardless of consumer state (a dead consumer
+must not silently delete history; replay is possible within the age), `discard
+old` prefers fresh data when a backstop is hit, and the 7d age matches Loki's
+log retention so events and logs age out together. Producers should set the
+`Nats-Msg-Id` header to the envelope's `event_id` — the server dedupes within
+a 2-minute window.
+
+### Logs (file → Alloy → Loki)
+
+First-party services write **daily log files** to `/var/log/rumman/<service>-YYYYMMDD.log`.
+Alloy tails the directory, labels each line with `service` (extracted from the
+filename) and `job="rumman"`, and pushes to Loki. Retention is enforced by
+Loki: **7 days** (`limits_config.retention_period: 168h` in
+[configs/loki/config.yaml](configs/loki/config.yaml)).
+
+In compose, mount your log directory against the shared `rumman_logs` volume
+at `/var/log/rumman`. In prod, `sudo ./scripts/prod/alloy.sh` installs Alloy as
+a systemd service watching `/var/log/rumman`.
+
+Healthcheck endpoints: NATS `:8222/healthz`, Loki `:3100/ready`, Alloy
+`:12345/-/ready` — all wired into the compose healthchecks and prod scripts.
 
 ---
 
@@ -106,7 +159,11 @@ jambu/
 ├── configs/
 │   ├── postgres/init/
 │   │   └── 01-create-databases.sql   # Auto-creates 4 DBs
+│   ├── nats/
+│   │   └── streams.sh                # JetStream stream defs (dev+prod, idempotent)
 │   ├── nats-server.conf               # NATS + JetStream config
+│   ├── alloy/
+│   │   └── config.alloy              # Log files → Loki pipeline
 │   ├── vector-local.toml              # Dev: journald → Loki
 │   ├── vector-agent.toml              # Prod: journald → NATS
 │   ├── vector-shipper.toml            # Prod: NATS → Loki
@@ -126,7 +183,9 @@ jambu/
         ├── postgresql.sh      # Install PostgreSQL native
         ├── minio.sh           # Install Minio native
         ├── nats.sh            # Install NATS native
+        ├── nats-streams.sh    # Provision 4 Rumman domain streams
         ├── loki.sh            # Install Loki native
+        ├── alloy.sh           # Install Alloy native (files → Loki)
         ├── grafana.sh         # Install Grafana native
         └── vector.sh          # Install Vector native
 ```
@@ -143,6 +202,7 @@ jambu/
 | 4222  | NATS          | Client connections           |
 | 8222  | NATS          | HTTP monitoring              |
 | 3100  | Loki          | Log push API + query         |
+| 12345 | Alloy         | HTTP server (/-/ready)       |
 | 3000  | Grafana       | Dashboard UI                 |
 
 All ports are exposed to the host. Change them in `.env` if needed.
@@ -183,7 +243,9 @@ Run on the target VPS as root:
 sudo ./scripts/prod/postgresql.sh    # Install PostgreSQL
 sudo ./scripts/prod/minio.sh         # Install Minio
 sudo ./scripts/prod/nats.sh          # Install NATS (binary from GitHub)
+sudo ./scripts/prod/nats-streams.sh  # Provision the 4 Rumman domain streams
 sudo ./scripts/prod/loki.sh          # Install Loki (binary from GitHub)
+sudo ./scripts/prod/alloy.sh         # Install Alloy (log files → Loki)
 sudo ./scripts/prod/grafana.sh       # Install Grafana
 sudo ./scripts/prod/vector.sh        # Install Vector (config: journald → Loki)
 ```
