@@ -1,7 +1,8 @@
 # Jambu — Rumman Infrastructure Orchestrator
 
 **Jambu** is the infrastructure provisioning layer for the Rumman ecosystem.
-It provides PostgreSQL, Minio, NATS, Loki, Grafana, and Vector — everything the
+It provides PostgreSQL, Garage (S3 object storage), NATS, Loki, Grafana, and
+Alloy — everything the
 Rumman services (Mangosteen, Salak, Orange, Lime, Granate, Pome, etc.) need to run.
 
 Jambu does **not** know about Rumman services. That's `lemon`'s job.
@@ -17,13 +18,14 @@ Jambu does **not** know about Rumman services. That's `lemon`'s job.
 │  Provision infrastructure:                               │
 │                                                          │
 │  ┌──────────┐  ┌──────────┐  ┌──────────┐               │
-│  │PostgreSQL│  │  Minio   │  │   NATS   │               │
-│  │  :5433   │  │  :9000   │  │  :4222   │               │
-│  │ salak    │  │ console  │  │ JetStream│               │
-│  │ orange   │  │  :9001   │  │ monitor  │               │
-│  │ lime     │  │rumman bkt│  │  :8222   │               │
-│  │ granate  │  └──────────┘  └──────────┘               │
-│  └──────────┘                                           │
+│  │PostgreSQL│  │  Garage  │  │   NATS   │               │
+│  │  :5433   │  │  :3900   │  │  :4222   │               │
+│  │ salak    │  │ S3 API   │  │ JetStream│               │
+│  │ orange   │  │ admin    │  │ monitor  │               │
+│  │ lime     │  │  :3903   │  │  :8222   │               │
+│  │ granate  │  │granate-  │  └──────────┘               │
+│  └──────────┘  │ media bkt│                             │
+│                └──────────┘                             │
 │                                                          │
 │  ┌──────────┐  ┌──────────┐  ┌──────────┐               │
 │  │   Loki   │  │ Grafana  │  │  Alloy   │               │
@@ -68,8 +70,8 @@ Wait ~30 seconds for all health checks to pass, then:
 | Service    | URL / Connection              |
 |------------|-------------------------------|
 | PostgreSQL | `postgres://localhost:5433`   |
-| Minio API  | `http://localhost:9000`       |
-| Minio Console | `http://localhost:9001`    |
+| Garage S3 API | `http://localhost:3900`    |
+| Garage admin  | `http://localhost:3903` (Bearer token, see `.env`) |
 | NATS       | `nats://localhost:4222`       |
 | NATS Monitor | `http://localhost:8222`     |
 | Loki       | `http://localhost:3100`       |
@@ -90,9 +92,47 @@ How a Rumman service (salak, pome, granate, ...) plugs into Jambu infra:
 | `NATS_URL`  | `nats://localhost:4222`         | JetStream bus (events, contract v0)          |
 | `LOKI_URL`  | `http://localhost:3100`         | Log push API (usually via Alloy, not direct)  |
 | `DATABASE_URL` | `postgres://localhost:5433/<db>` | Postgres (db name = your service slug)   |
+| `S3_ENDPOINT` | `http://localhost:3900`       | Object storage (Garage, S3-compatible)       |
+| `S3_REGION` | `garage`                        | SigV4 region — must match `s3_region` in [configs/garage/garage.toml](configs/garage/garage.toml) |
+| `S3_BUCKET` | `granate-media`                 | Media bucket (auto-created by garage-init)   |
+| `S3_ACCESS_KEY` / `S3_SECRET_KEY` | see `.env` | S3 key pair (imported by garage-init)     |
 
 Inside the compose network, use the service names: `nats://nats:4222`,
-`http://loki:3100`.
+`http://loki:3100`, and `S3_ENDPOINT=http://garage:3900`.
+
+### Object storage (Garage, single node)
+
+Garage replaces Minio (the `minio/minio` image vanished from Docker Hub).
+Dev runs **one Garage node**: there is **no replication** — objects live on
+the `garage_data` volume only, so wiping that volume wipes the data. This is
+deliberate for dev; a multi-node (replication ≥ 2) setup is a separate
+decision. The fact is also encoded in
+[configs/garage/garage.toml](configs/garage/garage.toml)
+(`replication_factor = 1`).
+
+Provisioning is idempotent and automatic (`garage-init` one-shot, script in
+[configs/garage/provision.sh](configs/garage/provision.sh)):
+
+1. waits for the Garage admin API, discovers the node id (auto-generated,
+   persisted on the volume)
+2. **layout assign + apply** for the single node — mandatory before any bucket
+   can be created or served
+3. creates bucket `granate-media`, imports the S3 key from `.env`
+   (`S3_ACCESS_KEY`/`S3_SECRET_KEY` are the source of truth — Garage never
+   shows the secret of an existing key, so the key is imported deterministically)
+4. maps the key to the bucket with **read + write** permissions
+
+Any S3 client works, e.g. the AWS CLI:
+
+```bash
+aws --endpoint-url http://localhost:3900 s3 ls s3://granate-media
+```
+
+Health: admin API `GET :3903/health` (no token needed — 200 = quorum OK,
+503 = not ready). The Docker healthcheck of the `garage` container runs the
+built-in `garage health` CLI probe (the image has no shell/wget), which is the
+same readiness semantics. The Garage admin API also lives on `:3903`
+(`/v2/*` endpoints, Bearer `GARAGE_ADMIN_TOKEN` from `.env`).
 
 ### Events (NATS JetStream)
 
@@ -162,6 +202,9 @@ jambu/
 │   ├── nats/
 │   │   └── streams.sh                # JetStream stream defs (dev+prod, idempotent)
 │   ├── nats-server.conf               # NATS + JetStream config
+│   ├── garage/
+│   │   ├── garage.toml                # Garage single-node config (S3 :3900, admin :3903)
+│   │   └── provision.sh               # layout + bucket + key provisioning (dev+prod, idempotent)
 │   ├── alloy/
 │   │   └── config.alloy              # Log files → Loki pipeline
 │   ├── vector-local.toml              # Dev: journald → Loki
@@ -181,7 +224,7 @@ jambu/
     │   └── start.sh           # Dev launcher
     └── prod/
         ├── postgresql.sh      # Install PostgreSQL native
-        ├── minio.sh           # Install Minio native
+        ├── minio.sh           # Install Minio native (legacy prod; dev uses Garage)
         ├── nats.sh            # Install NATS native
         ├── nats-streams.sh    # Provision 4 Rumman domain streams
         ├── loki.sh            # Install Loki native
@@ -197,8 +240,8 @@ jambu/
 | Port  | Service       | Purpose                      |
 |-------|---------------|------------------------------|
 | 5433  | PostgreSQL    | Client connections           |
-| 9000  | Minio         | S3 API                       |
-| 9001  | Minio         | Web console                  |
+| 3900  | Garage        | S3 API                       |
+| 3903  | Garage        | Admin API (`/health` no token, `/v2/*` Bearer token) |
 | 4222  | NATS          | Client connections           |
 | 8222  | NATS          | HTTP monitoring              |
 | 3100  | Loki          | Log push API + query         |
@@ -241,7 +284,7 @@ Run on the target VPS as root:
 
 ```bash
 sudo ./scripts/prod/postgresql.sh    # Install PostgreSQL
-sudo ./scripts/prod/minio.sh         # Install Minio
+sudo ./scripts/prod/minio.sh         # Install Minio (legacy prod path; dev now uses Garage — a native Garage prod script is a separate ticket)
 sudo ./scripts/prod/nats.sh          # Install NATS (binary from GitHub)
 sudo ./scripts/prod/nats-streams.sh  # Provision the 4 Rumman domain streams
 sudo ./scripts/prod/loki.sh          # Install Loki (binary from GitHub)
@@ -301,8 +344,10 @@ Key variables:
 
 - `POSTGRES_USER` / `POSTGRES_PASSWORD` — PostgreSQL superuser
 - `POSTGRES_PORT` — PostgreSQL host port (default: 5433)
-- `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` — Minio admin credentials
-- `MINIO_DEFAULT_BUCKET` — Bucket created on startup (default: rumman)
+- `S3_ENDPOINT` / `S3_REGION` / `S3_BUCKET` — object storage connection (inside compose: `http://garage:3900`, bucket `granate-media`)
+- `S3_ACCESS_KEY` / `S3_SECRET_KEY` — S3 key pair, imported by garage-init (dev-only defaults; change in prod)
+- `GARAGE_RPC_SECRET` / `GARAGE_ADMIN_TOKEN` — Garage cluster secret + admin API token (dev defaults)
+- `GARAGE_NODE_CAPACITY` — bytes assigned to the single storage node (default 10 GiB)
 - `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` — Grafana login
 
 ---

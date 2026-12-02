@@ -37,45 +37,65 @@ services:
       - rumman-dev
 
   # ---------------------------------------------------------------------------
-  # Minio — S3-compatible object storage
+  # Garage v2.6 — S3-compatible object storage (single node)
+  # Replaces Minio: minio/minio vanished from Docker Hub (and 401 on quay.io),
+  # so the old minio/minio-init services were removed (issue jambu#2).
+  # Single node = no replication; see configs/garage/garage.toml + README.
   # ---------------------------------------------------------------------------
-  minio:
-    image: docker.io/minio/minio:latest
-    container_name: jambu-minio
+  garage:
+    image: docker.io/dxflrs/garage:v2.6.0
+    container_name: jambu-garage
     restart: unless-stopped
-    command: server /data --console-address ":9001"
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:-4557084383f9eba85302ac6078b062a36dbf52a17dec53f2f794ac876957b1ef}
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:-IXd46LgsgAe0s4u7dUMH1OrxcnOzTy2vV1J87UAR8}
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "${GARAGE_S3_PORT:-3900}:3900"
+      - "${GARAGE_ADMIN_PORT:-3903}:3903"
     volumes:
-      - minio_data:/data
+      - garage_data:/var/lib/garage
+      - ./configs/garage/garage.toml:/etc/garage.toml:ro
     healthcheck:
-      test: ["CMD-SHELL", "mc ready local"]
+      # Image has no shell/wget/curl — use the built-in CLI health probe, which
+      # connects to the local admin API /health semantics (exit 0 = quorum OK).
+      test: ["CMD", "/garage", "health"]
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 15s
+      start_period: 10s
     networks:
       - rumman-dev
 
   # ---------------------------------------------------------------------------
-  # Minio Client — One-shot bucket creation after Minio is healthy
+  # Garage provisioner — one-shot: applies the single-node cluster layout,
+  # creates bucket granate-media and imports the S3 key from .env, maps it
+  # read+write. Logic lives in configs/garage/provision.sh (shared with prod).
+  # Idempotent: re-running skips already-provisioned state (no-op, exit 0).
   # ---------------------------------------------------------------------------
-  minio-init:
-    image: docker.io/minio/mc:latest
-    container_name: jambu-minio-init
+  garage-init:
+    image: docker.io/curlimages/curl:8.23.0
+    container_name: jambu-garage-init
     depends_on:
-      minio:
-        condition: service_healthy
+      garage:
+        condition: service_started
+    environment:
+      GARAGE_ADMIN_API_URL: "http://garage:3903"
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:-IXd46LgsgAe0s4u7dUMH1OrxcnOzTy2vV1J87UAR8}
+      GARAGE_NODE_ZONE: "${GARAGE_NODE_ZONE:-dc1}"
+      GARAGE_NODE_CAPACITY: "${GARAGE_NODE_CAPACITY:-10737418240}"
+      S3_BUCKET: ${S3_BUCKET:-granate-media}
+      S3_REGION: ${S3_REGION:-garage}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-GK380a11230befae1dd18e}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-51c87ea6d1ce78392da4d2cd7d847b788518e644}
+      GARAGE_S3_PORT: ${GARAGE_S3_PORT:-3900}
     entrypoint: >
       /bin/sh -c "
-      mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-minioadmin} ${MINIO_ROOT_PASSWORD:-minioadmin};
-      mc mb --ignore-existing local/${MINIO_DEFAULT_BUCKET:-rumman};
-      echo 'Minio bucket ${MINIO_DEFAULT_BUCKET:-rumman} ready';
+      . /opt/provision.sh &&
+      provision_garage &&
+      echo 'Garage single-node layout + bucket + key ready';
       "
+    volumes:
+      - ./configs/garage/provision.sh:/opt/provision.sh:ro
     networks:
       - rumman-dev
 
@@ -238,7 +258,7 @@ services:
 # -----------------------------------------------------------------------------
 volumes:
   postgres_data:
-  minio_data:
+  garage_data:
   nats_data:
   loki_data:
   grafana_data:

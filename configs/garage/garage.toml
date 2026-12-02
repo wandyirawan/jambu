@@ -1,0 +1,46 @@
+# =============================================================================
+# Jambu — Garage single-node object storage (dev, image dxflrs/garage:v2.6.0)
+#
+# Replaces Minio (image vanished from Docker Hub; decision recorded in
+# plan rumman-rewrite Langkah A and issue wandyirawan/jambu#2).
+#
+# Secrets are NOT written in this file: Garage injects them via env vars
+# (GARAGE_RPC_SECRET, GARAGE_ADMIN_TOKEN — see compose.yaml / .env.example),
+# so dev and prod can share this config without leaking tokens.
+#
+# Ports (standard Garage layout):
+#   3900  S3 API          (host-exposed in dev)
+#   3901  cluster RPC     (internal only — single node, no peers)
+#   3902  S3 web endpoint (internal only; publish via Caddy later, jambu #3)
+#   3903  admin API       (host-exposed in dev, Bearer GARAGE_ADMIN_TOKEN)
+# =============================================================================
+
+# Single node = NO replication. Objects live on the garage_data volume only —
+# wiping the volume wipes the objects. replication_factor >= 2 needs more
+# storage nodes (out of scope for dev; documented in README).
+replication_factor = 1
+
+metadata_dir = "/var/lib/garage/meta"
+data_dir = "/var/lib/garage/data"
+
+# LMDB: Garage default engine (also default since v0.9.0; sled removed in v1.0).
+db_engine = "lmdb"
+
+# Inter-node RPC. Nothing else joins this cluster (single node), port stays
+# internal to the rumman-dev bridge.
+rpc_bind_addr = "[::]:3901"
+
+[s3_api]
+api_bind_addr = "[::]:3900"
+# Region clients must use in SigV4 — kept in sync with S3_REGION in .env.
+s3_region = "garage"
+
+# Buckets-as-websites endpoint (path-style S3 works regardless of this).
+[s3_web]
+bind_addr = "[::]:3902"
+root_domain = ".web.rumman.internal"
+
+[admin]
+api_bind_addr = "[::]:3903"
+# admin_token injected via GARAGE_ADMIN_TOKEN env (Bearer for /v2/* endpoints).
+# GET /health stays token-less by design (load-balancer probes).

@@ -1,14 +1,16 @@
 # AGENTS.md — Jambu (Rumman infra orchestrator · compose + native prod scripts)
 
-Sumber kebenaran jambu. Infra ekosistem Rumman: PostgreSQL, Minio, NATS
+Sumber kebenaran jambu. Infra ekosistem Rumman: PostgreSQL, Garage (S3,
+single node), NATS
 JetStream, Loki, Alloy, Grafana, Vector. Jambu tidak tahu apa-apa tentang
 service Rumman itu sendiri — itu pekerjaan `lemon`/pomace.
 
 ## 1. Bentuk repo
 
 - **Dev** = Podman/Docker Compose (`compose.yaml`). Semua service satu bridge
-  network `rumman-dev`. Satu-shot init container (minio-init, nats-init)
-  mengikuti pola `depends_on: service_healthy` → provision → exit 0.
+  network `rumman-dev`. Satu-shot init container (garage-init, nats-init)
+  mengikuti pola `depends_on: service_healthy`/`service_started` → provision →
+  exit 0.
 - **Prod** = script native `scripts/prod/<service>.sh`: source `lib/detect.sh`,
   download binary dari GitHub release, deploy config dari `configs/`, systemd
   unit, verifikasi endpoint di akhir script. Tidak ada docker di prod.
@@ -34,13 +36,30 @@ service Rumman itu sendiri — itu pekerjaan `lemon`/pomace.
   Retensi di paksa Loki: 7 hari (`configs/loki/config.yaml`).
 - **Postgres** — `:5433`, 4 DB auto (salak, orange, lime, granate) dari
   `configs/postgres/init/`. DB baru ditambah di file init itu, guarded.
+- **Object storage** — Garage single-node (image `dxflrs/garage` di-pin),
+  S3 API `:3900`. Minio dihapus dari compose: image `minio/minio` hilang dari
+  Docker Hub (issue jambu#2). Kontrak env untuk service Rumman:
+  - `S3_ENDPOINT`: `http://garage:3900` di dalam compose, `http://localhost:3900`
+    dari host
+  - `S3_REGION`: `garage` (harus sama dengan `s3_region` di `configs/garage/garage.toml`)
+  - `S3_BUCKET`: `granate-media` (media granate)
+  - `S3_ACCESS_KEY` / `S3_SECRET_KEY`: dari `.env` — sumber kebenaran kredensial.
+    `garage-init` **import** key itu (ImportKey) kalau belum ada; jangan bikin
+    key baru random, karena Garage tidak pernah menampilkan secret key lama.
+- **Single node = tanpa replikasi.** `replication_factor = 1` di
+  `configs/garage/garage.toml`; semua object hidup di volume `garage_data` saja
+  (hapus volume = hilang data). Layout assign+apply single node wajib sebelum
+  bucket bisa dipakai — itu tugas `garage-init`
+  (`configs/garage/provision.sh`, idempotent, juga satu-satunya tempat
+  provisioning layout/bucket/key — jangan duplikat di tempat lain).
 
 ## 3. Port (host)
 
 | Port  | Service     | Keterangan                    |
 |-------|-------------|-------------------------------|
 | 5433  | PostgreSQL  | klien                          |
-| 9000/9001 | Minio   | S3 API / console               |
+| 3900  | Garage      | S3 API                         |
+| 3903  | Garage      | admin API (`/health` tanpa token, `/v2/*` Bearer) |
 | 4222  | NATS        | klien                          |
 | 8222  | NATS        | monitor HTTP (`/healthz`)      |
 | 3100  | Loki        | push + query (`/ready`)        |
@@ -49,7 +68,9 @@ service Rumman itu sendiri — itu pekerjaan `lemon`/pomace.
 
 ## 4. Healthcheck & provisioning
 
-- Compose healthcheck: postgres `pg_isready`, minio `mc ready local`, nats
+- Compose healthcheck: postgres `pg_isready`, garage `garage health` (CLI probe
+  — image garage tidak punya shell/wget; sama artinya dengan admin
+  `GET :3903/health` yang 200 saat quorum OK), nats
   `/healthz?js-enabled-only=true`, loki `/ready`, alloy `/-/ready`.
 - Prod script verifikasi endpoint yang sama sebelum exit.
 - Provisioning idempotent: `nats-init` dan `scripts/prod/nats-streams.sh`
