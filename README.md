@@ -77,6 +77,7 @@ Wait ~30 seconds for all health checks to pass, then:
 | Loki       | `http://localhost:3100`       |
 | Alloy      | `http://localhost:12345`      |
 | Grafana    | `http://localhost:3000`       |
+| Caddy proxy| `https://<service>.localhost` (per subdomain — lihat [Reverse Proxy](#reverse-proxy-caddy--satu-pintu-masuk)) |
 | Vector     | journald → Loki (internal)    |
 
 Grafana credentials: `admin` / `admin` (changable via `.env`).
@@ -172,6 +173,76 @@ Healthcheck endpoints: NATS `:8222/healthz`, Loki `:3100/ready`, Alloy
 
 ---
 
+## Reverse Proxy (Caddy — satu pintu masuk)
+
+Caddy ([configs/caddy/Caddyfile](configs/caddy/Caddyfile)) menerima semua
+HTTP/HTTPS di host port 80/443 dan routing per subdomain:
+`<service>.localhost` → `<service>:<port>` di dalam network `rumman-dev`.
+TLS otomatis: untuk `*.localhost` Caddy memakai **internal CA**-nya sendiri
+(dev, self-signed — `curl -k` atau install root CA dari volume `caddy_data`,
+`/data/caddy/pki/authorities/local/root.crt`). Semua request HTTP otomatis
+di-redirect ke HTTPS, kompresi `zstd`/`gzip` aktif, dan access log JSON
+terstruktur ke stdout (`podman compose logs caddy`).
+
+### Route map (subdomain → upstream)
+
+Upstream selalu **nama service compose + port internal** container — bukan
+port host — jadi tetap benar walau port host di `.env` diganti.
+
+| Subdomain             | Upstream       | Port internal | Sumber port                                  |
+|-----------------------|----------------|---------------|----------------------------------------------|
+| `grafana.localhost`   | `grafana`      | 3000          | compose (infra, jalan di sini)               |
+| `loki.localhost`      | `loki`         | 3100          | compose (infra, jalan di sini)               |
+| `nats.localhost`      | `nats`         | 8222          | compose (infra, jalan di sini)               |
+| `salak.localhost`     | `salak`        | 4002          | salak repo (`SALAK_BIND` default `:4002`)    |
+| `sanca.localhost`     | `sanca`        | 8080          | sanca repo (`IAM_BIND` default `:8080`)      |
+| `granate.localhost`   | `granate`      | 4004          | granate repo (`PORT`)                        |
+| `pome.localhost`      | `pome`         | 4021          | pome repo (`PORT`)                           |
+
+Service Rumman (salak/sanca/granate/pome) tidak jalan di compose jambu —
+route-nya menjawab **502** sampai service-nya ikut network `rumman-dev`
+dengan nama service yang cocok. Itu normal; caddy tetap healthy.
+
+Verifikasi cepat:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://grafana.localhost/   # 308 → https
+curl -sk https://grafana.localhost/api/health                        # {"database":"ok",...}
+curl -sk https://nats.localhost/healthz                              # {"status":"ok"}
+curl -sk https://salak.localhost/                                    # 502 sampai salak join network
+```
+
+### Menambah route baru
+
+1. Buka [configs/caddy/Caddyfile](configs/caddy/Caddyfile), copy satu blok
+   site (`<service>.localhost { import site_common; reverse_proxy <service>:<port> }`)
+2. `podman compose up -d caddy` (recreate container, config divalidasi otomatis
+   oleh healthcheck)
+3. Selesai — TLS internal + redirect + log ikut default snippet
+
+Konvensi: subdomain = nama service compose, port internal = default listen
+service itu. Kalau port default sebuah service berubah, update bloknya di
+Caddyfile dan tabel di atas.
+
+### Switch ke domain asli + Let's Encrypt (prod)
+
+Caddyfile default hanya pakai `*.localhost` (internal CA, tanpa internet).
+Untuk domain asli, mis. `grafana.rumman.example.com`:
+
+1. A record domain → IP server, dan port 80/443 reachable dari internet
+   (ACME HTTP-01/TLS-ALPN challenge)
+2. Ganti/tambah blok site: `grafana.rumman.example.com { import site_common
+   reverse_proxy grafana:3000 }` — tanpa `tls` directive, Caddy otomatis
+   pakai Let's Encrypt; untuk eksplisit: `tls admin@rumman.example.com`
+3. `podman compose up -d caddy` — sertifikat di-issue dan di-renew otomatis
+
+Note: **rate limiting tidak ada di Caddy core** — kalau butuh, itu kandidat
+gateway aplikasi (lihat tiket decision di repo rumman), bukan middleware
+caddy. Deploy Caddy native di prod (systemd) adalah tiket terpisah; saat ini
+caddy hanya di tier dev compose.
+
+---
+
 ## Prerequisites
 
 ### Dev (Podman Compose)
@@ -212,6 +283,9 @@ jambu/
 │   ├── vector-shipper.toml            # Prod: NATS → Loki
 │   ├── loki/
 │   │   └── config.yaml                # Loki 7-day retention
+│   ├── caddy/
+│   │   ├── Caddyfile                   # Reverse proxy: subdomain routing + TLS
+│   │   └── healthcheck.sh              # caddy validate + admin API probe
 │   └── grafana/
 │       ├── datasources.yaml           # Auto-provision Loki
 │       └── dashboard.yaml             # Dashboard provider
@@ -247,6 +321,8 @@ jambu/
 | 3100  | Loki          | Log push API + query         |
 | 12345 | Alloy         | HTTP server (/-/ready)       |
 | 3000  | Grafana       | Dashboard UI                 |
+| 80    | Caddy         | HTTP entry (redirect → HTTPS)|
+| 443   | Caddy         | HTTPS entry (subdomain routing, TLS internal untuk *.localhost) |
 
 All ports are exposed to the host. Change them in `.env` if needed.
 
@@ -349,6 +425,7 @@ Key variables:
 - `GARAGE_RPC_SECRET` / `GARAGE_ADMIN_TOKEN` — Garage cluster secret + admin API token (dev defaults)
 - `GARAGE_NODE_CAPACITY` — bytes assigned to the single storage node (default 10 GiB)
 - `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` — Grafana login
+- `CADDY_HTTP_PORT` / `CADDY_HTTPS_PORT` — reverse proxy host ports (default: 80/443)
 
 ---
 

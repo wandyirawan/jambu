@@ -1,0 +1,84 @@
+# =============================================================================
+# Caddy 2.11 — Reverse proxy: satu pintu masuk ekosistem Rumman
+#
+# Satu container caddy menerima semua HTTP/HTTPS (host port 80/443) dan
+# routing per subdomain: <service>.localhost → <service>:<port> di dalam
+# network compose `rumman-dev`.
+#
+# TLS: semua host *.localhost otomatis pakai internal CA Caddy (dev) —
+# browser/curl akan warning self-signed; pakai `curl -k` atau install root CA
+# dari volume caddy_data (/data/caddy/pki/authorities/local/root.crt).
+# Untuk domain asli + Let's Encrypt, lihat README "Reverse Proxy (Caddy)".
+#
+# Request logging: JSON terstruktur ke stdout (`podman compose logs caddy`).
+# Rate limiting TIDAK ada di Caddy core — itu kandidat gateway aplikasi
+# (lihat tiket decision di repo rumman), bukan tugas caddy.
+# =============================================================================
+
+{
+	# Admin API lokal — diprobe healthcheck compose (localhost di dalam container).
+	admin localhost:2019
+}
+
+# --- Snippets ----------------------------------------------------------------
+
+# Default tiap site: kompresi + access log JSON ke stdout.
+(site_common) {
+	encode zstd gzip
+	log {
+		output stdout
+	}
+}
+
+# --- Infra (upstream nyata di compose ini) -----------------------------------
+
+# Grafana — dashboard observability
+grafana.localhost {
+	import site_common
+	reverse_proxy grafana:3000
+}
+
+# Loki — log query/push API (jangan terekspos publik di prod tanpa auth!)
+loki.localhost {
+	import site_common
+	reverse_proxy loki:3100
+}
+
+# NATS — HTTP monitoring endpoint (/healthz, /jsz, ...)
+nats.localhost {
+	import site_common
+	reverse_proxy nats:8222
+}
+
+# --- Rumman services (upstream nyata di compose ini) --------------------------
+
+# Service Rumman belom wajib ada di network `rumman-dev`; sampai service-nya
+# jalan, route ini jawab 502 Bad Gateway — itu normal di infra-only dev.
+# Port = default listen tiap service (lihat tabel di README).
+
+# salak — service registry & configuration
+salak.localhost {
+	import site_common
+	reverse_proxy salak:4002
+}
+
+# sanca — IAM / auth
+sanca.localhost {
+	import site_common
+	reverse_proxy sanca:8080
+}
+
+# granate — media service
+granate.localhost {
+	import site_common
+	reverse_proxy granate:4004
+}
+
+# pome — catalog service
+pome.localhost {
+	import site_common
+	reverse_proxy pome:4021
+}
+
+# Cara nambah route baru: copy satu blok di atas, ganti subdomain + upstream,
+# lalu `podman compose up -d caddy` (recreate). Panduan lengkap di README.

@@ -36,6 +36,16 @@ service Rumman itu sendiri — itu pekerjaan `lemon`/pomace.
   Retensi di paksa Loki: 7 hari (`configs/loki/config.yaml`).
 - **Postgres** — `:5433`, 4 DB auto (salak, orange, lime, granate) dari
   `configs/postgres/init/`. DB baru ditambah di file init itu, guarded.
+- **Reverse proxy** — Caddy (`configs/caddy/Caddyfile`) = satu pintu masuk
+  HTTP/HTTPS host `:80/:443`, routing per subdomain `<service>.localhost`
+  → `<service>:<port>` (nama service compose + port internal, bukan port host).
+  TLS untuk `*.localhost` = internal CA Caddy (dev); domain asli = blok site
+  baru tanpa directive `tls` (Let's Encrypt otomatis). Route ke service yang
+  belum join network `rumman-dev` menjawab 502 — normal, caddy tetap healthy.
+  Port default listen tiap service Rumman: salak 4002, sanca 8080,
+  granate 4004, pome 4021 (tabel lengkap di README "Reverse Proxy").
+  Access log JSON ke stdout. **Rate limiting tidak ada di Caddy core** —
+  kandidat gateway aplikasi (tiket decision di repo rumman).
 - **Object storage** — Garage single-node (image `dxflrs/garage` di-pin),
   S3 API `:3900`. Minio dihapus dari compose: image `minio/minio` hilang dari
   Docker Hub (issue jambu#2). Kontrak env untuk service Rumman:
@@ -65,13 +75,19 @@ service Rumman itu sendiri — itu pekerjaan `lemon`/pomace.
 | 3100  | Loki        | push + query (`/ready`)        |
 | 12345 | Alloy       | HTTP internal (`/-/ready`)     |
 | 3000  | Grafana     | dashboard                      |
+| 80    | Caddy       | HTTP entry (redirect → HTTPS)  |
+| 443   | Caddy       | HTTPS entry (routing subdomain)|
+| 2019  | Caddy       | admin API — internal saja (healthcheck probe) |
 
 ## 4. Healthcheck & provisioning
 
 - Compose healthcheck: postgres `pg_isready`, garage `garage health` (CLI probe
   — image garage tidak punya shell/wget; sama artinya dengan admin
   `GET :3903/health` yang 200 saat quorum OK), nats
-  `/healthz?js-enabled-only=true`, loki `/ready`, alloy `/-/ready`.
+  `/healthz?js-enabled-only=true`, loki `/ready`, alloy `/-/ready`,
+  caddy `caddy validate` + probe admin API `127.0.0.1:2019/config/`
+  (busybox wget resolve `localhost` ke `::1` dan gagal — selalu pakai
+  `127.0.0.1` eksplisit; lihat `configs/caddy/healthcheck.sh`).
 - Prod script verifikasi endpoint yang sama sebelum exit.
 - Provisioning idempotent: `nats-init` dan `scripts/prod/nats-streams.sh`
   aman dijalankan ulang (stream sudah ada = skip, tanpa mutasi policy).
