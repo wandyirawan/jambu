@@ -125,7 +125,7 @@ services:
 
   # ---------------------------------------------------------------------------
   # JetStream provisioner — one-shot: creates the 4 domain streams
-  # (RUMMAN_INVENTORY / RUMMAN_SALES / RUMMAN_FINANCE / RUMMAN_CATALOG)
+  # (RUMMAN_INVENTORY / RUMMAN_SALES / RUMMAN_FINANCE / RUMMAN_CATALOG / RUMMAN_PROCUREMENT)
   # Definitions live in configs/nats/streams.sh (shared with prod scripts).
   # Idempotent: re-running skips already-provisioned streams.
   # ---------------------------------------------------------------------------
