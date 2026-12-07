@@ -147,6 +147,7 @@ one-shot container) and via `sudo ./scripts/prod/nats-streams.sh` in prod:
 | `RUMMAN_SALES`    | `rumman.sales.*`     | limits    | old     | 168h    | 1M msgs / 256 MB  |
 | `RUMMAN_FINANCE`  | `rumman.finance.*`   | limits    | old     | 168h    | 1M msgs / 256 MB  |
 | `RUMMAN_CATALOG`  | `rumman.catalog.*`   | limits    | old     | 168h    | 1M msgs / 256 MB  |
+| `RUMMAN_PROCUREMENT` | `rumman.procurement.*` | limits | old   | 168h    | 1M msgs / 256 MB  |
 
 Policy rationale (also documented in [configs/nats/streams.sh](configs/nats/streams.sh)):
 `limits` retention keeps messages regardless of consumer state (a dead consumer

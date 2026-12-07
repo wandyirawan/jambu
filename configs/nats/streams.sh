@@ -18,6 +18,7 @@
 #   │ RUMMAN_SALES      │ rumman.sales.*       │ salak, duku                │
 #   │ RUMMAN_FINANCE    │ rumman.finance.*     │ lime, salak                │
 #   │ RUMMAN_CATALOG    │ rumman.catalog.*     │ granate, pome              │
+#   │ RUMMAN_PROCUREMENT│ rumman.procurement.* │ belimbing                  │
 #   └───────────────────┴──────────────────────┴────────────────────────────┘
 #
 # Retention policy (deliberate choices):
@@ -30,7 +31,8 @@
 #   - max_age:      168h (7d)— same horizon as Loki retention; logs and events
 #                              age out together
 #   - max_msgs:     1M       — backstop against a runaway producer
-#   - max_bytes:    256M     — backstop; 4 streams fit the 1GB JetStream store
+#   - max_bytes:    256M     — backstop per stream; 5 stream berbagi store
+#                              (pantau pemakaian, turunkan kalau menipis)
 #   - dupe_window:  2m       — producers set Nats-Msg-Id: <event_id>; duplicates
 #                              within the window are deduped at the server
 # Tunables via env (set by .env / compose / prod env):
@@ -76,6 +78,7 @@ provision_rumman_streams() {
     _jambu_stream RUMMAN_SALES     "rumman.sales.*"     "Rumman sales domain events"
     _jambu_stream RUMMAN_FINANCE   "rumman.finance.*"   "Rumman finance domain events"
     _jambu_stream RUMMAN_CATALOG   "rumman.catalog.*"   "Rumman catalog domain events"
+    _jambu_stream RUMMAN_PROCUREMENT "rumman.procurement.*" "Rumman procurement domain events"
 
     echo "Streams provisioned:"
     nats stream ls --json 2>/dev/null || nats stream ls
@@ -84,7 +87,7 @@ provision_rumman_streams() {
 # verify_rumman_streams — exit non-zero if any expected stream is missing.
 verify_rumman_streams() {
     local rc=0
-    for name in RUMMAN_INVENTORY RUMMAN_SALES RUMMAN_FINANCE RUMMAN_CATALOG; do
+    for name in RUMMAN_INVENTORY RUMMAN_SALES RUMMAN_FINANCE RUMMAN_CATALOG RUMMAN_PROCUREMENT; do
         if nats stream info "$name" >/dev/null 2>&1; then
             echo "  ok: $name"
         else

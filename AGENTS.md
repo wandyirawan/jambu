@@ -26,7 +26,7 @@ service Rumman itu sendiri — itu pekerjaan `lemon`/pomace.
   `rumman.<domain>.<event>`, envelope `{event_id, occurred_at, producer, data}`.
   Producer wajib set header `Nats-Msg-Id: <event_id>` (dedupe 2 menit).
 - **Stream per domain** — `RUMMAN_INVENTORY`, `RUMMAN_SALES`, `RUMMAN_FINANCE`,
-  `RUMMAN_CATALOG`; subjects `rumman.<domain>.*`. Policy: retention `limits`,
+  `RUMMAN_CATALOG`, `RUMMAN_PROCUREMENT`; subjects `rumman.<domain>.*`. Policy: retention `limits`,
   discard `old`, storage `file`, max-age 168h, backstop 1M msgs / 256MB per
   stream. Alasan pilihan policy terdokumentasi di `configs/nats/streams.sh`.
 - **Log first-party** — pola sanca: **file → Alloy → Loki**, bukan langsung
